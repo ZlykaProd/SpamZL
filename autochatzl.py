@@ -33,13 +33,33 @@ db.execute("""CREATE TABLE IF NOT EXISTS logs (
 )""")
 db.execute("CREATE TABLE IF NOT EXISTS prefs (uid INTEGER PRIMARY KEY, zone TEXT NOT NULL)")
 db.execute("CREATE TABLE IF NOT EXISTS templates (uid INTEGER, name TEXT, body TEXT, PRIMARY KEY(uid,name))")
+db.execute("CREATE TABLE IF NOT EXISTS revoked_keys (key TEXT PRIMARY KEY)")
 db.commit()
+
+def import_keys():
+    path = BASE / "keys.txt"
+    if not path.exists():
+        return 0
+    values = [(line.strip().upper(), line.strip().upper())
+              for line in path.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+    before = db.total_changes
+    db.executemany("INSERT OR IGNORE INTO licenses(key) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM revoked_keys WHERE key=?)", values)
+    db.commit()
+    return db.total_changes - before
 
 dp = Dispatcher()
 menu = ReplyKeyboardMarkup(keyboard=[
+ [KeyboardButton(text="🔑 Активировать ключ")],
  [KeyboardButton(text="➕ Новое задание"), KeyboardButton(text="📋 Мои задания")],
  [KeyboardButton(text="👤 Профиль"), KeyboardButton(text="📊 Статистика")],
  [KeyboardButton(text="📚 Шаблоны"), KeyboardButton(text="❔ Помощь")]
+], resize_keyboard=True)
+
+locked_menu = ReplyKeyboardMarkup(keyboard=[
+ [KeyboardButton(text="🔑 Активировать ключ")],
+ [KeyboardButton(text="🔒 Новое задание"), KeyboardButton(text="🔒 Мои задания")],
+ [KeyboardButton(text="🔒 Статистика"), KeyboardButton(text="🔒 Шаблоны")],
+ [KeyboardButton(text="👤 Профиль"), KeyboardButton(text="❔ Помощь")]
 ], resize_keyboard=True)
 
 class Wizard(StatesGroup):
@@ -96,7 +116,7 @@ def menu_help():
 @dp.message(Command("cancel"), F.chat.type == "private")
 async def cancel(m: Message, state: FSMContext):
     await state.clear()
-    await m.answer("Отменено.", reply_markup=menu if licensed(m.from_user.id) else None)
+    await m.answer("Отменено.", reply_markup=menu if licensed(m.from_user.id) else locked_menu)
 
 @dp.message(CommandStart(), F.chat.type == "private")
 async def start(m: Message, state: FSMContext):
@@ -104,16 +124,35 @@ async def start(m: Message, state: FSMContext):
     if licensed(m.from_user.id):
         await m.answer("🍇 AutoChatZL Premium — активен навсегда!", reply_markup=menu)
     else:
-        await state.set_state(Wizard.license)
-        await m.answer("🔑 Для доступа введите ключ активации.")
+        await m.answer("🍇 AutoChatZL — добро пожаловать!\n🔒 Premium не активирован. Нажмите кнопку активации.", reply_markup=locked_menu)
+
+@dp.message(Command("activate"), F.chat.type == "private")
+@dp.message(F.text == "🔑 Активировать ключ", F.chat.type == "private")
+async def activation_menu(m: Message, state: FSMContext):
+    await state.clear()
+    if licensed(m.from_user.id):
+        return await m.answer("💎 Ваш UID уже имеет бессрочный Premium.", reply_markup=menu)
+    await state.set_state(Wizard.license)
+    await m.answer("🔑 Введите ключ активации. /cancel — отмена.", reply_markup=locked_menu)
+
+@dp.message(F.text.in_({"🔒 Новое задание", "🔒 Мои задания", "🔒 Статистика", "🔒 Шаблоны"}), F.chat.type == "private")
+async def locked_button(m: Message, state: FSMContext):
+    await state.clear()
+    await m.answer("Для Premium-функций нажмите 🔑 Активировать ключ.", reply_markup=menu if licensed(m.from_user.id) else locked_menu)
+
+@dp.message(F.text.in_({"👤 Профиль", "📊 Статистика", "📚 Шаблоны", "❔ Помощь"}), F.chat.type == "private")
+async def shortcuts(m: Message, bot: Bot, state: FSMContext):
+    await state.clear()
+    mapping = {"👤 Профиль":"/profile", "📊 Статистика":"/stats", "📚 Шаблоны":"/templates", "❔ Помощь":"/help"}
+    await commands(m, bot, command_text=mapping[m.text])
 
 @dp.message(Command("help", "profile", "tz", "check", "pause", "resume",
                    "delete", "edit", "template", "templates", "history",
                    "stats", "admin", "newkey", "revoke", "backup"),
             F.chat.type == "private")
-async def commands(m: Message, bot: Bot):
+async def commands(m: Message, bot: Bot, command_text=None):
     uid = m.from_user.id
-    parts = (m.text or "").split(maxsplit=2)
+    parts = (command_text or m.text or "").split(maxsplit=2)
     cmd = parts[0].split("@")[0].removeprefix("/")
     args = parts[1:]
     if cmd == "help":
@@ -134,7 +173,9 @@ async def commands(m: Message, bot: Bot):
         if cmd == "revoke":
             if not args:
                 return await m.answer("Пример: /revoke ZL-...")
-            n = db.execute("DELETE FROM licenses WHERE key=?", (args[0].upper(),)).rowcount
+            key = args[0].strip().upper()
+            db.execute("INSERT OR IGNORE INTO revoked_keys VALUES(?)", (key,))
+            n = db.execute("DELETE FROM licenses WHERE key=?", (key,)).rowcount
             db.commit()
             return await m.answer("Отозвано: " + str(n))
         if cmd == "backup":
@@ -146,7 +187,7 @@ async def commands(m: Message, bot: Bot):
                 await m.answer_document(FSInputFile(path))
             return
     if not licensed(uid):
-        return await m.answer("Сначала активируйте лицензию: /start")
+        return await m.answer("Сначала нажмите 🔑 Активировать ключ")
     try:
         if cmd == "tz" and args:
             value = str(ZoneInfo(args[0]))
@@ -206,7 +247,7 @@ async def activate(m: Message, state: FSMContext):
     if not licensed(uid):
         try:
             row = db.execute("UPDATE licenses SET uid=? WHERE key=? AND uid IS NULL",
-                             (uid, m.text.strip().upper()))
+                             (uid, m.text.strip().upper().replace("–", "-").replace("—", "-")) )
             db.commit()
         except sqlite3.IntegrityError:
             return await m.answer("К этому UID уже привязан ключ.")
@@ -218,7 +259,7 @@ async def activate(m: Message, state: FSMContext):
 @dp.message(F.text == "➕ Новое задание", F.chat.type == "private")
 async def create(m: Message, state: FSMContext):
     if not licensed(m.from_user.id):
-        return await m.answer("Введите /start для активации.")
+        return await m.answer("Нажмите 🔑 Активировать ключ.")
     if db.execute("SELECT count(*) FROM jobs WHERE uid=?", (m.from_user.id,)).fetchone()[0] >= 20:
         return await m.answer("Максимум 20 заданий.")
     await state.set_state(Wizard.chat)
@@ -295,20 +336,13 @@ async def save_job(m: Message, state: FSMContext, bot: Bot):
 @dp.message(F.text == "📋 Мои задания", F.chat.type == "private")
 async def jobs(m: Message):
     if not licensed(m.from_user.id):
-        return await m.answer("Сначала /start")
+        return await m.answer("Сначала нажмите 🔑 Активировать ключ")
     rows = db.execute("SELECT id,chat_id,next_run,zone,active FROM jobs WHERE uid=? ORDER BY id DESC LIMIT 20",
                       (m.from_user.id,)).fetchall()
     result = []
     for job_id, chat_id, when, zone, active in rows:
         result.append(f"#{job_id} | чат {chat_id} | {datetime.fromtimestamp(when, ZoneInfo(zone)):%d.%m.%Y %H:%M} | {'🟢' if active else '⏸'}")
     await m.answer("\n".join(result) or "Заданий пока нет.")
-
-@dp.message(F.text.in_({"👤 Профиль", "📊 Статистика", "📚 Шаблоны", "❔ Помощь"}), F.chat.type == "private")
-async def shortcuts(m: Message, bot: Bot):
-    mapping = {"👤 Профиль":"/profile", "📊 Статистика":"/stats", "📚 Шаблоны":"/templates", "❔ Помощь":"/help"}
-    # Call the same command implementation, retaining the real sender UID.
-    m.text = mapping[m.text]
-    await commands(m, bot)
 
 async def worker(bot: Bot):
     while True:
@@ -350,6 +384,7 @@ async def worker(bot: Bot):
 async def main():
     if not TOKEN:
         raise RuntimeError("Установите BOT_TOKEN")
+    print(f"Новых ключей загружено: {import_keys()}")
     bot = Bot(TOKEN)
     task = asyncio.create_task(worker(bot))
     try:
@@ -363,10 +398,6 @@ async def main():
 if __name__ == "__main__":
     import sys
     if "--import-keys" in sys.argv:
-        with (BASE / "keys.txt").open(encoding="utf-8") as file:
-            values = [(line.strip(),) for line in file if line.strip()]
-        db.executemany("INSERT OR IGNORE INTO licenses(key) VALUES(?)", values)
-        db.commit()
-        print(f"Импортировано ключей: {len(values)}")
+        print(f"Новых ключей импортировано: {import_keys()}")
     else:
         asyncio.run(main())
