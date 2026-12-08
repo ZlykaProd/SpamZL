@@ -11,7 +11,7 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton, FSInputFile
+from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton, FSInputFile, InlineKeyboardMarkup, InlineKeyboardButton
 
 TOKEN = os.getenv("BOT_TOKEN", "")
 ADMIN_UID = int(os.getenv("ADMIN_UID", "0"))
@@ -50,9 +50,11 @@ def import_keys():
 dp = Dispatcher()
 menu = ReplyKeyboardMarkup(keyboard=[
  [KeyboardButton(text="🔑 Активировать ключ")],
+ [KeyboardButton(text="🔑 Активировать ключ")],
  [KeyboardButton(text="➕ Новое задание"), KeyboardButton(text="📋 Мои задания")],
  [KeyboardButton(text="👤 Профиль"), KeyboardButton(text="📊 Статистика")],
- [KeyboardButton(text="📚 Шаблоны"), KeyboardButton(text="❔ Помощь")]
+ [KeyboardButton(text="📚 Шаблоны"), KeyboardButton(text="❔ Помощь")],
+ [KeyboardButton(text="💬 Связаться с поддержкой")]
 ], resize_keyboard=True)
 
 locked_menu = ReplyKeyboardMarkup(keyboard=[
@@ -112,6 +114,12 @@ def menu_help():
             "/cancel — отменить создание\n"
             "Владелец: /admin /newkey /revoke КЛЮЧ /backup\n"
             "Рассылки доступны только администраторам собственных чатов.")
+
+@dp.message(F.text == "💬 Связаться с поддержкой", F.chat.type == "private")
+async def support(m: Message, state: FSMContext):
+    await state.clear()
+    await m.answer("💬 Поддержка AutoChatZL: @YaZlyka", reply_markup=InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="Написать @YaZlyka", url="https://t.me/YaZlyka")]]))
 
 @dp.message(Command("cancel"), F.chat.type == "private")
 async def cancel(m: Message, state: FSMContext):
@@ -240,6 +248,14 @@ async def commands(m: Message, bot: Bot, command_text=None):
     except (ValueError, IndexError, ZoneInfoNotFoundError):
         return await m.answer("Проверьте аргументы команды. /help")
     await m.answer(menu_help())
+
+@dp.message(F.text == "🔑 Активировать ключ", F.chat.type == "private")
+async def activation_menu(m: Message, state: FSMContext):
+    await state.clear()
+    if licensed(m.from_user.id):
+        return await m.answer("💎 Premium уже активирован навсегда.", reply_markup=menu)
+    await state.set_state(Wizard.license)
+    await m.answer("🔑 Введите ключ активации. /cancel — отмена.")
 
 @dp.message(Wizard.license, F.chat.type == "private", F.text)
 async def activate(m: Message, state: FSMContext):
