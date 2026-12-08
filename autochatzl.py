@@ -11,7 +11,7 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton, FSInputFile, InlineKeyboardMarkup, InlineKeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton, FSInputFile, InlineKeyboardMarkup, InlineKeyboardButton
 
 TOKEN = os.getenv("BOT_TOKEN", "")
 ADMIN_UID = int(os.getenv("ADMIN_UID", "0"))
@@ -48,23 +48,20 @@ def import_keys():
     return db.total_changes - before
 
 dp = Dispatcher()
-menu = ReplyKeyboardMarkup(keyboard=[
- [KeyboardButton(text="🔑 Активировать ключ")],
- [KeyboardButton(text="🔑 Активировать ключ")],
- [KeyboardButton(text="➕ Новое задание"), KeyboardButton(text="📋 Мои задания")],
- [KeyboardButton(text="👤 Профиль"), KeyboardButton(text="📊 Статистика")],
- [KeyboardButton(text="📚 Шаблоны"), KeyboardButton(text="❔ Помощь")],
- [KeyboardButton(text="🔑 Активировать ключ")],
- [KeyboardButton(text="💬 Связаться с поддержкой")],
- [KeyboardButton(text="💬 Связаться с поддержкой")]
-], resize_keyboard=True)
+def keyboard(rows):
+    return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=t) for t in row] for row in rows], resize_keyboard=True)
 
-locked_menu = ReplyKeyboardMarkup(keyboard=[
- [KeyboardButton(text="🔑 Активировать ключ")],
- [KeyboardButton(text="🔒 Новое задание"), KeyboardButton(text="🔒 Мои задания")],
- [KeyboardButton(text="🔒 Статистика"), KeyboardButton(text="🔒 Шаблоны")],
- [KeyboardButton(text="👤 Профиль"), KeyboardButton(text="❔ Помощь")]
-], resize_keyboard=True)
+menu = keyboard([["👤 Аккаунт","💬 Чаты"],["📅 Задания","📊 Отчёты"],["⚙️ Настройки","💎 Premium"]])
+locked_menu = menu
+
+sections = {
+    "👤 Аккаунт": [["👤 Профиль"]],
+    "💬 Чаты": [["📚 Шаблоны"],["➕ Новое задание"]],
+    "📅 Задания": [["➕ Новое задание","📋 Мои задания"]],
+    "📊 Отчёты": [["📊 Статистика","📜 История"]],
+    "⚙️ Настройки": [["❔ Помощь","💬 Связаться с поддержкой"]],
+    "💎 Premium": [["🔑 Активировать ключ","👤 Профиль"]],
+}
 
 class Wizard(StatesGroup):
     license = State()
@@ -118,6 +115,15 @@ async def activation_menu(m: Message, state: FSMContext):
     await state.set_state(Wizard.license)
     await m.answer("Введите ключ активации.")
 
+@dp.message(F.text.in_(set(sections) | {"⬅️ Главное меню"}), F.chat.type == "private")
+async def section_menu(m: Message, state: FSMContext):
+    await state.clear()
+    if m.text == "⬅️ Главное меню":
+        return await m.answer("🍇 AutoChatZL — главное меню", reply_markup=menu)
+    if m.text in {"💬 Чаты","📅 Задания","📊 Отчёты"} and not licensed(m.from_user.id):
+        return await m.answer("🔒 Активируйте Premium.", reply_markup=keyboard([["🔑 Активировать ключ"],["⬅️ Главное меню"]]))
+    await m.answer(m.text, reply_markup=keyboard(sections[m.text] + [["⬅️ Главное меню"]]))
+
 def menu_help():
     return ("/start — главное меню и активация\n"
             "/profile — UID и Premium\n"
@@ -134,12 +140,6 @@ def menu_help():
             "Владелец: /admin /newkey /revoke КЛЮЧ /backup\n"
             "Рассылки доступны только администраторам собственных чатов.")
 
-@dp.message(F.text == "💬 Связаться с поддержкой", F.chat.type == "private")
-async def support(m: Message, state: FSMContext):
-    await state.clear()
-    await m.answer("💬 Поддержка AutoChatZL: @YaZlyka", reply_markup=InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="Написать @YaZlyka", url="https://t.me/YaZlyka")]]))
-
 @dp.message(Command("cancel"), F.chat.type == "private")
 async def cancel(m: Message, state: FSMContext):
     await state.clear()
@@ -153,24 +153,15 @@ async def start(m: Message, state: FSMContext):
     else:
         await m.answer("🍇 AutoChatZL — добро пожаловать!\n🔒 Premium не активирован. Нажмите кнопку активации.", reply_markup=locked_menu)
 
-@dp.message(Command("activate"), F.chat.type == "private")
-@dp.message(F.text == "🔑 Активировать ключ", F.chat.type == "private")
-async def activation_menu(m: Message, state: FSMContext):
-    await state.clear()
-    if licensed(m.from_user.id):
-        return await m.answer("💎 Ваш UID уже имеет бессрочный Premium.", reply_markup=menu)
-    await state.set_state(Wizard.license)
-    await m.answer("🔑 Введите ключ активации. /cancel — отмена.", reply_markup=locked_menu)
-
 @dp.message(F.text.in_({"🔒 Новое задание", "🔒 Мои задания", "🔒 Статистика", "🔒 Шаблоны"}), F.chat.type == "private")
 async def locked_button(m: Message, state: FSMContext):
     await state.clear()
     await m.answer("Для Premium-функций нажмите 🔑 Активировать ключ.", reply_markup=menu if licensed(m.from_user.id) else locked_menu)
 
-@dp.message(F.text.in_({"👤 Профиль", "📊 Статистика", "📚 Шаблоны", "❔ Помощь"}), F.chat.type == "private")
+@dp.message(F.text.in_({"👤 Профиль", "📊 Статистика", "📚 Шаблоны", "❔ Помощь", "📜 История"}), F.chat.type == "private")
 async def shortcuts(m: Message, bot: Bot, state: FSMContext):
     await state.clear()
-    mapping = {"👤 Профиль":"/profile", "📊 Статистика":"/stats", "📚 Шаблоны":"/templates", "❔ Помощь":"/help"}
+    mapping = {"👤 Профиль":"/profile", "📊 Статистика":"/stats", "📚 Шаблоны":"/templates", "❔ Помощь":"/help", "📜 История":"/history"}
     await commands(m, bot, command_text=mapping[m.text])
 
 @dp.message(Command("help", "profile", "tz", "check", "pause", "resume",
@@ -429,7 +420,6 @@ async def worker(bot: Bot):
         db.commit()
 
 async def main():
-    import_keys()
     if not TOKEN:
         raise RuntimeError("Установите BOT_TOKEN")
     print(f"Новых ключей загружено: {import_keys()}")
