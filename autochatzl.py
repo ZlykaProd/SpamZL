@@ -11,7 +11,7 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton, FSInputFile, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton, FSInputFile, InlineKeyboardMarkup, InlineKeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
 
 TOKEN = os.getenv("BOT_TOKEN", "")
 ADMIN_UID = int(os.getenv("ADMIN_UID", "0"))
@@ -54,6 +54,8 @@ menu = ReplyKeyboardMarkup(keyboard=[
  [KeyboardButton(text="➕ Новое задание"), KeyboardButton(text="📋 Мои задания")],
  [KeyboardButton(text="👤 Профиль"), KeyboardButton(text="📊 Статистика")],
  [KeyboardButton(text="📚 Шаблоны"), KeyboardButton(text="❔ Помощь")],
+ [KeyboardButton(text="🔑 Активировать ключ")],
+ [KeyboardButton(text="💬 Связаться с поддержкой")],
  [KeyboardButton(text="💬 Связаться с поддержкой")]
 ], resize_keyboard=True)
 
@@ -101,9 +103,26 @@ def next_occurrence(hour, minute, zone, days, after):
             return candidate.timestamp()
     raise ValueError("No matching weekday")
 
+@dp.message(F.text == "💬 Связаться с поддержкой", F.chat.type == "private")
+@dp.message(Command("support"), F.chat.type == "private")
+async def support(m: Message, state: FSMContext):
+    await state.clear()
+    await m.answer("💬 Поддержка: @YaZlyka", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Написать в поддержку", url="https://t.me/YaZlyka")]]))
+
+@dp.message(F.text == "🔑 Активировать ключ", F.chat.type == "private")
+@dp.message(Command("activate"), F.chat.type == "private")
+async def activation_menu(m: Message, state: FSMContext):
+    await state.clear()
+    if licensed(m.from_user.id):
+        return await m.answer("💎 Premium уже активирован.", reply_markup=menu)
+    await state.set_state(Wizard.license)
+    await m.answer("Введите ключ активации.")
+
 def menu_help():
     return ("/start — главное меню и активация\n"
             "/profile — UID и Premium\n"
+            "/activate — активация ключа\n"
+            "/support — поддержка @YaZlyka\n"
             "/tz Europe/Moscow — часовой пояс\n"
             "/check CHAT_ID — проверить права\n"
             "/pause ID /resume ID /delete ID — управление заданиями\n"
@@ -283,6 +302,9 @@ async def create(m: Message, state: FSMContext):
 
 @dp.message(Wizard.chat, F.chat.type == "private", F.text)
 async def choose_chat(m: Message, state: FSMContext, bot: Bot):
+    if not licensed(m.from_user.id):
+        await state.clear()
+        return await m.answer("🔒 Активируйте Premium.", reply_markup=menu)
     try:
         chat_id = int(m.text.strip())
     except ValueError:
@@ -295,6 +317,9 @@ async def choose_chat(m: Message, state: FSMContext, bot: Bot):
 
 @dp.message(Wizard.body, F.chat.type == "private", F.text)
 async def choose_body(m: Message, state: FSMContext):
+    if not licensed(m.from_user.id):
+        await state.clear()
+        return await m.answer("🔒 Активируйте Premium.", reply_markup=menu)
     if len(m.text) > 4096:
         return await m.answer("Слишком длинное сообщение.")
     await state.update_data(body=m.text)
@@ -303,6 +328,9 @@ async def choose_body(m: Message, state: FSMContext):
 
 @dp.message(Wizard.when, F.chat.type == "private", F.text)
 async def choose_date(m: Message, state: FSMContext):
+    if not licensed(m.from_user.id):
+        await state.clear()
+        return await m.answer("🔒 Активируйте Premium.", reply_markup=menu)
     try:
         local = datetime.strptime(m.text, "%Y-%m-%d %H:%M").replace(tzinfo=get_zone(m.from_user.id))
         due = local.timestamp()
@@ -317,6 +345,9 @@ async def choose_date(m: Message, state: FSMContext):
 
 @dp.message(Wizard.days, F.chat.type == "private", F.text)
 async def choose_days(m: Message, state: FSMContext):
+    if not licensed(m.from_user.id):
+        await state.clear()
+        return await m.answer("🔒 Активируйте Premium.", reply_markup=menu)
     raw = m.text.strip()
     if raw == "0":
         repeat, days = 0, "1234567"
@@ -398,6 +429,7 @@ async def worker(bot: Bot):
         db.commit()
 
 async def main():
+    import_keys()
     if not TOKEN:
         raise RuntimeError("Установите BOT_TOKEN")
     print(f"Новых ключей загружено: {import_keys()}")
